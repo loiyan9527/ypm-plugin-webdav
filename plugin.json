@@ -1,0 +1,31 @@
+{
+  "id": "yesplaymusic.123pan",
+  "name": "123pan WebDAV",
+  "version": "0.1.2",
+  "author": "loiyan9527",
+  "repository": "https://github.com/loiyan9527/ypm-plugin-webdav",
+  "description": "123pan 专用 WebDAV 音乐源：可读取标签、封面和歌词（跟随 CDN 跳转）",
+  "minAppVersion": "3.1.0",
+  "main": "index.js",
+  "icon": "icon.png",
+  "playback": "stream",
+  "searchKinds": ["tracks", "albums", "artists"],
+  "permissions": {
+    "network": ["{setting:server}", "webdav.123pan.cn", "*.cjjd19.com", "*.123pan.cn", "*.123295.com"]
+  },
+  "settings": [
+    {
+      "key": "server",
+      "label": "WebDAV 地址",
+      "help": "123pan 的 WebDAV 地址，通常是 https://webdav.123pan.cn/webdav，也可以写到音乐所在的子文件夹"
+    },
+    { "key": "username", "label": "手机号" },
+    { "key": "password", "label": "WebDAV 密码", "type": "password" },
+    {
+      "key": "whitelistInfo",
+      "label": "查看白名单 / 使用说明",
+      "help": "白名单：{setting:server}、*.cjjd19.com、*.123pan.cn、*.123295.com（安装时声明，此输入框无需填写）。详细配置见右侧说明文档。",
+      "link": "https://github.com/loiyan9527/ypm-plugin-webdav#readme"
+    }
+  ]
+}

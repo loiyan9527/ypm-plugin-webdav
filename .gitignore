@@ -1,0 +1,16 @@
+# 插件运行数据（含账号密码，绝不能提交）
+settings.json
+storage.json
+files/
+plugin-data/
+
+# 测试缓存与本地凭据
+test/_verify-data/
+test/_repro-data/
+*.local
+.env
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+*.swp
