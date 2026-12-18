@@ -1,7 +1,7 @@
 {
   "id": "yesplaymusic.123pan",
   "name": "123pan WebDAV",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": "loiyan9527",
   "repository": "https://github.com/loiyan9527/ypm-plugin-webdav",
   "description": "123pan 专用 WebDAV 音乐源：可读取标签、封面和歌词（跟随 CDN 跳转）",
