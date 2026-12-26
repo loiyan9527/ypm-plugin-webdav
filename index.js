@@ -32,8 +32,21 @@ const version = 1;
 let idx = null; // the saved index
 let view = null; // lookups built from it
 let scan = null; // the running scan: { promise, listed, done, total, error }
+let check = null; // the running lightweight listing check
 let lastScanError = "";
 let lastScanCode = "";
+
+// How often to compare the WebDAV folder listing with the saved index. The
+// check only lists folders (no tag reads), so it is cheap; a change starts
+// the incremental scan, which reads tags only for new or changed files.
+let checkInterval = 60 * 1000;
+
+// Tell the app to read the library again after the index changed.
+function notifyLibrary() {
+  try {
+    host.cache?.invalidate?.(["library"]);
+  } catch {}
+}
 
 function signature(c) {
   return `${version}|${c.base}|${c.user}`;
@@ -187,7 +200,10 @@ function startScan(c, manual = false) {
   scan = s;
   s.promise = runScan(c, s)
     .then(() => {
-      if (scan === s) lastScanError = lastScanCode = "";
+      if (scan === s) {
+        lastScanError = lastScanCode = "";
+        notifyLibrary();
+      }
     })
     .catch((e) => {
       if (e === stale) return;
@@ -218,9 +234,20 @@ async function pool(items, n, fn) {
   );
 }
 
-async function runScan(c, s) {
-  const ix = s.ix;
-  // 1. Walk the folders.
+// A signature of everything the folders say is there, including sizes and
+// modification times. Cheap to compute: only the folder listings, no tags.
+function treeSignature(dirs, failed) {
+  const parts = [];
+  for (const [d, items] of [...dirs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const rows = items.map((e) => `${e.dir ? "d" : "f"}:${e.name}:${e.size}:${e.modified}`).sort();
+    parts.push(`${d}\n${rows.join("\n")}`);
+  }
+  parts.push(`!${[...failed].sort().join("\n")}`);
+  return host.crypto.md5(parts.join("\n\n"));
+}
+
+// List the whole tree, without reading tags. s may be null for a check.
+async function listTree(c, s) {
   const dirs = new Map(); // dir path → entries
   const failed = []; // folders that couldn't be listed: keep what was there
   const queue = ["/"];
@@ -231,19 +258,60 @@ async function runScan(c, s) {
   while (queue.length) {
     const batch = queue.splice(0, queue.length);
     await pool(batch, 4, async (d) => {
-      alive(s);
+      if (s) alive(s);
       try {
         const items = await list(c, d);
+        if (s && idx !== s.ix) throw stale;
         dirs.set(d, items);
         for (const e of items) if (e.dir && !skipDirs.test(e.name)) queue.push(e.path);
-        s.found += items.filter((e) => !e.dir && audioTypes[extOf(e.name)]).length;
+        if (s) s.found += items.filter((e) => !e.dir && audioTypes[extOf(e.name)]).length;
       } catch (e) {
-        if (e.code === "setup") throw e;
+        if (e.code === "setup" || e === stale) throw e;
         console.warn(`listing ${d}: ${e.message || e}`);
         failed.push(d);
       }
     });
   }
+  return { dirs, failed };
+}
+
+// Look for songs added, removed or changed on the server since the last
+// scan. Only folder listings are fetched; the full scan follows when the
+// signature differs, and reads tags only for what is new.
+async function checkListing(c) {
+  if (check && check.ix === idx) return check.promise;
+  const ix = idx;
+  const s = { ix };
+  check = s;
+  s.promise = (async () => {
+    const { dirs, failed } = await listTree(c, null);
+    if (idx !== ix) return;
+    const sig = treeSignature(dirs, failed);
+    const changed = ix.listing && ix.listing !== sig;
+    ix.listing = sig;
+    ix.checked = Date.now();
+    save(ix);
+    if (changed) {
+      // Wait for the folders to be merged so this library read already
+      // includes the new songs; tags and covers follow in the background.
+      startScan(c);
+      const until = Date.now() + 20000;
+      while (scan && !scan.listed && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    }
+  })()
+    .catch((e) => {
+      if (e !== stale && e.code !== "setup") console.warn(`checking the listing: ${e.message || e}`);
+    })
+    .finally(() => {
+      if (check === s) check = null;
+    });
+  return s.promise;
+}
+
+async function runScan(c, s) {
+  const ix = s.ix;
+  // 1. Walk the folders.
+  const { dirs, failed } = await listTree(c, s);
 
   // 2. Merge with what was known: unchanged files keep their tags.
   alive(s);
@@ -358,6 +426,8 @@ async function runScan(c, s) {
   alive(s);
   for (const key of Object.keys(ix.covers)) if (key.startsWith("tag:") && !used.has(key)) removeCover(ix, key);
   ix.scanned = Date.now();
+  ix.checked = Date.now();
+  ix.listing = treeSignature(dirs, failed);
   save(ix);
 }
 
@@ -419,13 +489,20 @@ function isoDate(s) {
   return isNaN(d) ? "" : d.toISOString();
 }
 
-// The index, starting a scan when it's due. The first time, wait a while for
-// the folders to be listed so there's something to show.
-async function ready() {
+// The index, starting a scan when it's due and checking the folder listing
+// for changes since. The first time, wait a while for the folders to be
+// listed so there's something to show.
+// wait asks the library to fold in a listing change before answering; other
+// ops answer at once from the index, while the check runs in the background.
+async function ready(wait = false) {
   const c = config();
   load(c);
   if (needsScan()) startScan(c);
-  if (!idx.scanned && scan) {
+  else if (Date.now() - (idx.checked || 0) >= checkInterval) {
+    const checking = checkListing(c);
+    if (wait) await checking;
+  }
+  if (wait && !idx.scanned && scan) {
     const until = Date.now() + 20000;
     while (scan && !scan.listed && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
     if (!scan && lastScanError && !Object.keys(idx.files).length) throw Object.assign(new Error(lastScanError), { code: lastScanCode });
@@ -506,7 +583,7 @@ export async function search({ query, kind = "tracks", offset = 0 }) {
 const libraryPage = 500;
 
 export async function library({ kind, offset = 0 }) {
-  const v = await ready();
+  const v = await ready(true);
   const page = (all) => ({ items: all.slice(offset, offset + libraryPage), more: offset + libraryPage < all.length });
   if (kind === "tracks") {
     const p = page(v.tracks);
@@ -575,5 +652,7 @@ export async function lyrics({ id }) {
 }
 
 
-// For test/*.mjs only (the app calls just the ops above): the running scan.
+// For test/*.mjs only (the app calls just the ops above): the running scan
+// and the interval between listing checks.
 export const _scanning = () => (scan ? scan.promise : null);
+export const _setCheckInterval = (ms) => { checkInterval = ms; };
